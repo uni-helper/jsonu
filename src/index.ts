@@ -1,14 +1,14 @@
 import type { Condition, Path, TreeNode } from './types'
-import { parse as momoaParse } from '@humanwhocodes/momoa'
-import { matchPlatform, parseConditions } from './conditions'
-import { buildTree, evaluateTree, stringifyTree } from './tree'
+import { matchPlatform } from './conditions'
+import { evaluateTree, parseText, stringifyTree } from './tree'
 import { COMMON } from './types'
 
 export class JsonuDocument {
   constructor(private root: TreeNode) {}
 
-  evaluate<T = unknown>(platform: string): T {
-    return evaluateTree(this.root, platform) as T
+  // defines 用于 VUE3、UNI-APP-X 这类不随平台变化的宏；平台名自动包含
+  evaluate<T = unknown>(platform: string, defines?: readonly string[]): T {
+    return evaluateTree(this.root, platform, defines) as T
   }
 
   stringify(indent = 2): string {
@@ -142,7 +142,7 @@ export class JsonuDocument {
       return
     }
     const match = semantic
-      ? (cond: Condition) => matchPlatform(cond, platform)
+      ? (cond: Condition) => matchPlatform(cond, toDefines(platform))
       : (cond: Condition) => cond.platform === platform
     if (container.type === 'object') {
       container.members = container.members.filter(
@@ -200,6 +200,21 @@ export class JsonuDocument {
   }
 }
 
+// 平台名本身就是为真的标识；集合缓存复用同一个对象，避免逐节点分配
+const defineCache = new Map<string, ReadonlySet<string>>()
+
+function toDefines(platform: string, extra?: readonly string[]): ReadonlySet<string> {
+  if (extra === undefined) {
+    let set = defineCache.get(platform)
+    if (set === undefined) {
+      set = new Set([platform])
+      defineCache.set(platform, set)
+    }
+    return set
+  }
+  return new Set([platform, ...extra])
+}
+
 function normalizePath(path?: Path): (string | number)[] {
   return path ?? []
 }
@@ -253,23 +268,7 @@ function toTreeNode(value: unknown): TreeNode {
 }
 
 export function parse(jsonu: string): JsonuDocument {
-  const ast = momoaParse(jsonu, {
-    mode: 'jsonc',
-    ranges: true,
-    tokens: true,
-  })
-
-  // 筛出注释 token
-  const commentTokens = (ast.tokens ?? [])
-    .filter(t => t.type === 'LineComment' || t.type === 'BlockComment')
-    .map(t => ({
-      range: t.range as [number, number],
-      text: jsonu.slice(...(t.range as [number, number])),
-    }))
-
-  const ranges = parseConditions(commentTokens)
-  const tree = buildTree(ast.body, ranges)
-  return new JsonuDocument(tree)
+  return new JsonuDocument(parseText(jsonu))
 }
 
 export { evaluateTree, stringifyTree }

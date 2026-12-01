@@ -21,8 +21,8 @@ jsonu/
 ├── .vscode/                # 关闭 Prettier，保存时交给 eslint 自动修复
 ├── src/
 │   ├── index.ts            # 入口：parse、JsonuDocument（evaluate / set / merge / delete / stringify）
-│   ├── conditions.ts       # 注释指令正则、条件区间、平台匹配
-│   ├── tree.ts             # momoa AST → 条件树，条件树 → 值 / 文本
+│   ├── conditions.ts       # 注释指令正则、指令解析、平台匹配
+│   ├── tree.ts             # JSONC 文本 → 条件树（单趟扫描），条件树 → 值 / 文本
 │   └── types.ts            # Condition / TreeNode / Path 等类型与 COMMON 常量
 ├── test/                   # 10 个测试文件，fixtures.ts 放共享的 jsonu 文本
 ├── dist/                   # tsdown 产物，发布到 npm，已 gitignore
@@ -76,9 +76,9 @@ pnpm exec vitest run test/evaluate.test.ts
 
 从文本到结果的主流程：
 
-1. `parse` 用 `@humanwhocodes/momoa` 以 jsonc 模式解析，拿到 AST、token 和 range。
-2. `parseConditions` 扫注释 token，靠偏移量配出 `#ifdef` / `#endif` 区间。
-3. `buildTree` 把 AST 转成条件树，条件只挂在具体的 member 或 element 上。
+1. `parse` 调 `parseText`：一次字符扫描同时完成 JSONC 语法校验、建条件树、配对 `#ifdef` / `#else` / `#endif`。
+2. 条件只挂在具体的 member 或 element 上，按成员/元素的起始位置取最内层打开的指令。
+3. `matchPlatform` 判定表达式：`||`、`&&`、`!`、括号，单标识符走精确比较。
 4. `evaluateTree` / `stringifyTree` 从条件树生成普通对象或带注释的文本。
 
 `JsonuDocument` 的写操作统一走 `navigate` 定位容器，再按 `platform` 增删容器里的成员。`COMMON` 分支的删除范围与平台分支不同，改这块前先看 `removeCommonForSet`。

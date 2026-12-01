@@ -82,11 +82,62 @@ doc.evaluate('MP-WEIXIN')
 /* #ifdef MP-WEIXIN */
 ```
 
-`#ifndef` 的判断反过来：除了列出的平台都保留。`#endif` 不带平台名。指令必须成对，`parse` 遇到未闭合的 `#ifdef` 或多出来的 `#endif` 会抛错。
+`#ifndef` 的判断反过来。`#endif` 不带平台名。指令必须成对。`parse` 在下列情况抛错：`#ifdef` 未闭合、`#endif` 多余、`#else` 多余、`#else` 重复。
+
+### 条件表达式
+
+条件表达式支持 4 种写法：
+
+- `||`：任一成立即生效，如 `#ifdef H5 || MP-WEIXIN`。
+- `&&`：全部成立才生效，如 `#ifdef APP && VUE3`。
+- `!`：取反，如 `#ifdef APP && !VUE3-VAPOR`。
+- 括号：改变优先级，如 `#ifdef (H5 || WEB) && !MP-WEIXIN`。
+
+平台名大小写敏感。未定义的标识按假处理。因此 `#ifdef` 不生效，`#ifndef` 生效。表达式有语法错误时，`parse` 不抛错，`evaluate` 按假处理。
+
+`#else` 表示反向分支。它和 `#ifdef` / `#ifndef` 配对。`stringify` 不输出 `#else`。它输出等价的反向指令：`#ifdef X` 的反向分支输出成 `#ifndef X`。
 
 ### 按平台裁剪
 
-`evaluate` 返回普通 JS 值，条件注释全部消掉。平台名与 uni-app 的条件编译平台一致：`H5`、`MP-WEIXIN`、`APP-PLUS` 等。多平台用 `||` 连接，如 `#ifdef H5 || MP-WEIXIN`。
+`evaluate` 返回普通 JS 值，条件注释全部消掉。平台名与 uni-app 的条件编译平台一致：`H5`、`MP-WEIXIN`、`APP-PLUS` 等。
+
+平台名自动为真。`VUE3`、`UNI-APP-X` 这类宏不随平台变化。这些宏要写在 `defines` 参数里：
+
+```ts
+doc.evaluate('APP', ['VUE3']) // #ifdef APP && VUE3 生效
+doc.evaluate('APP') // 不生效
+```
+
+完整示例：
+
+```ts
+const doc = parse(`{
+  "pages": [
+    // #ifdef H5
+    { "path": "pages/web" },
+    // #else
+    { "path": "pages/native" },
+    // #endif
+    // #ifdef APP && VUE3
+    { "path": "pages/vapor" },
+    // #endif
+    { "path": "pages/about" }
+  ]
+}`)
+
+doc.evaluate('H5')
+// { pages: [{ path: 'pages/web' }, { path: 'pages/about' }] }
+
+doc.evaluate('APP', ['VUE3'])
+// { pages: [
+//   { path: 'pages/native' },
+//   { path: 'pages/vapor' },
+//   { path: 'pages/about' }
+// ] }
+
+doc.stringify()
+// #else 分支输出成等价的 #ifndef H5 块，两个分支各自一对指令
+```
 
 返回类型可以指定，便于调用方收窄：
 
@@ -257,12 +308,12 @@ doc.evaluate('MP-WEIXIN')
 | `parse` | `(jsonu: string) => JsonuDocument` | 解析文本；指令不成对、JSON 语法错误时抛错 |
 | `JsonuDocument` | `class` | `parse` 的返回值类型，下面的方法都挂在它上面 |
 | `COMMON` | `'*'` | 表示不带条件的通用配置 |
-| `doc.evaluate` | `<T = unknown>(platform: string) => T` | 按平台裁剪，返回普通 JS 值 |
+| `doc.evaluate` | `<T = unknown>(platform: string, defines?: readonly string[]) => T` | 按平台裁剪，返回普通 JS 值；`defines` 为额外的宏 |
 | `doc.stringify` | `(indent = 2) => string` | 序列化为带条件注释的文本 |
 | `doc.set` | `(platform, data, path?) => this` | 覆盖写入 |
 | `doc.merge` | `(platform, data, path?) => this` | 增量写入 |
 | `doc.delete` | `(platform, path?, options?) => this` | 删除条件数据，`options` 为 `{ semantic?: boolean }` |
-| `evaluateTree` | `(node: TreeNode, platform: string) => unknown` | 树层裁剪，`doc.evaluate` 的底层实现 |
+| `evaluateTree` | `(node: TreeNode, platform: string \| DefineSet, defines?: readonly string[]) => unknown` | 树层裁剪，`doc.evaluate` 的底层实现 |
 | `stringifyTree` | `(node: TreeNode, indent = 2) => string` | 树层序列化，`doc.stringify` 的底层实现 |
 
 ### 类型
@@ -272,7 +323,8 @@ doc.evaluate('MP-WEIXIN')
 | 类型 | 定义 |
 | --- | --- |
 | `Path` | `(string \| number)[]` |
-| `Condition` | `{ kind: 'ifdef' \| 'ifndef', platform: string }` |
+| `Condition` | `{ kind: 'ifdef' \| 'ifndef', platform: string, else?: boolean }` |
+| `DefineSet` | `ReadonlySet<string>`，条件判定用的为真标识集合 |
 | `TreeNode` | `{ type: 'value', value }` \| `{ type: 'object', members }` \| `{ type: 'array', elements }` |
 | `MemberNode` | `{ key: string, value: TreeNode, condition?: Condition }` |
 | `ElementNode` | `{ value: TreeNode, condition?: Condition }` |
@@ -285,6 +337,9 @@ doc.evaluate('MP-WEIXIN')
 - **`stringify` 非无损**：统一输出 `//` 风格注释，即使输入用的是 `/* */`。非条件注释、原始缩进都会丢失。
 - **嵌套条件会拍平**：`stringify` 把嵌套的 `#ifdef` 输出成同级块；`evaluate` 只看节点最内层的条件，外层条件不参与判断。
 - **只产出 `#ifdef`**：`set` / `merge` 不会生成 `#ifndef` 块，需要时手工编辑源文件。
+- **`#else` 只输出反向指令**：`stringify` 不写 `#else`。两个分支各自输出一对指令，`#ifdef X` 与 `#ifndef X` 互斥，求值结果相同。
+- **表达式语法错误按假处理**：`parse` 不报错。检查表达式写法时，看 `evaluate` 的结果。
+- **`stringify` 缩进**：`indent` 小于等于 `0` 时按 `0` 处理，不抛错。
 - **平台名大小写敏感**：`set('mp-weixin', ...)` 会生成 `#ifdef mp-weixin`，而 `evaluate('MP-WEIXIN')` 匹配不到。
 - **类型不匹配就抛错**：容器类型与 `data` 不符（如往对象容器写数组）、数组索引越界、路径指向标量，都会抛错而不是静默跳过。`delete` 是例外，路径不存在时什么都不做。
 

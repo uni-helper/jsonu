@@ -1,7 +1,7 @@
 {
   "name": "@uni-helper/jsonu",
   "type": "module",
-  "version": "0.0.3",
+  "version": "0.1.0",
   "packageManager": "pnpm@12.18.0",
   "description": "uniapp 条件编译的 json 解析工具",
   "author": "FliPPeDround <flippedround@qq.com>",
@@ -41,7 +41,6 @@
   },
   "devDependencies": {
     "@antfu/eslint-config": "catalog:cli",
-    "@humanwhocodes/momoa": "catalog:json",
     "@types/node": "catalog:types",
     "bumpp": "catalog:cli",
     "eslint": "catalog:cli",
@@ -52,8 +51,5 @@
     "typescript": "catalog:cli",
     "vite": "catalog:cli",
     "vitest": "catalog:testing"
-  },
-  "inlinedDependencies": {
-    "@humanwhocodes/momoa": "3.3.13"
   }
 }

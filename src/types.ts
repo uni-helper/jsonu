@@ -1,8 +1,11 @@
 // 条件编译指令类型
 export interface Condition {
   kind: 'ifdef' | 'ifndef'
-  // 平台表达式，如 'MP-WEIXIN' 或 'H5 || MP-WEIXIN'（只有 ||，无 &&）
+  // 平台表达式，如 'MP-WEIXIN'、'H5 || MP-WEIXIN'、'APP && VUE3'、'!MP-ALIPAY'
+  // 支持 ||、&&、! 和括号；未列出的平台名为假
   platform: string
+  // true 表示这个节点来自 #else 分支：判定结果取反
+  else?: boolean
 }
 
 // 条件树节点
@@ -28,6 +31,9 @@ export interface ConditionalRange {
   end: number // #endif 注释的 startOffset
   condition: Condition
 }
+
+/** 条件判定用的上下文：一组为真的标识（平台名与 VUE3 这类宏） */
+export type DefineSet = ReadonlySet<string>
 
 // 访问路径：对象 key 与数组索引组成的数组
 export type Path = (string | number)[]

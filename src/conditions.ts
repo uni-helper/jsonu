@@ -1,4 +1,4 @@
-import type { Condition, ConditionalRange } from './types'
+import type { Condition, DefineSet } from './types'
 
 // 指令正则（同时支持 // 和 /* */ 注释）
 // 行注释：// #ifdef PLATFORM
@@ -6,80 +6,206 @@ import type { Condition, ConditionalRange } from './types'
 // 写法固定：#ifdef 前只有一个空格（"// #ifdef X" 或 "/* #ifdef X */"），#endif 后面不能跟内容
 const RE_IFDEF = /^\/\/ #ifdef (\S.*)$|^\/\* #ifdef (\S.*?) \*\/$/
 const RE_IFNDEF = /^\/\/ #ifndef (\S.*)$|^\/\* #ifndef (\S.*?) \*\/$/
+const RE_ELSE = /^\/\/ #else$|^\/\* #else \*\/$/
 const RE_ENDIF = /^\/\/ #endif$|^\/\* #endif \*\/$/
 
-interface CommentToken {
-  range: [number, number]
-  text: string
-}
-
-// 从 comment tokens 解析出条件区间
-export function parseConditions(tokens: CommentToken[]): ConditionalRange[] {
-  const ranges: ConditionalRange[] = []
-  const stack: { condition: Condition, start: number }[] = []
-
-  for (const token of tokens) {
-    const text = token.text
-
-    const ifdef = text.match(RE_IFDEF)
-    const ifndef = text.match(RE_IFNDEF)
-    const endif = text.match(RE_ENDIF)
-
-    if (ifdef) {
-      stack.push({
-        condition: {
-          kind: 'ifdef',
-          platform: (ifdef[1] ?? ifdef[2]).trim(),
-        },
-        start: token.range[1], // 注释结束位置
-      })
-    }
-    else if (ifndef) {
-      stack.push({
-        condition: {
-          kind: 'ifndef',
-          platform: (ifndef[1] ?? ifndef[2]).trim(),
-        },
-        start: token.range[1],
-      })
-    }
-    else if (endif) {
-      const top = stack.pop()
-      if (!top)
-        throw new Error('多余的 #endif')
-      ranges.push({
-        start: top.start,
-        end: token.range[0], // #endif 注释开始位置
-        condition: top.condition,
-      })
+/**
+ * 解析一条注释的指令。
+ *
+ * 返回条件表示开启一个块，返回 `'else'` 表示切换到反分支，返回
+ * `'endif'` 表示闭合，不是指令时返回 undefined。块的配对由调用方的
+ * 栈完成。
+ */
+export function parseDirective(comment: string): Condition | 'else' | 'endif' | undefined {
+  const ifdef = comment.match(RE_IFDEF)
+  if (ifdef) {
+    return {
+      kind: 'ifdef',
+      platform: (ifdef[1] ?? ifdef[2]).trim(),
     }
   }
-
-  if (stack.length > 0)
-    throw new Error(`未闭合的 #${stack[stack.length - 1].condition.kind}`)
-
-  return ranges
-}
-
-// 判断 offset 是否落在某个条件区间内，返回该区间（取最内层）
-export function findRange(ranges: ConditionalRange[], offset: number): ConditionalRange | undefined {
-  let match: ConditionalRange | undefined
-  for (const r of ranges) {
-    if (offset >= r.start && offset <= r.end) {
-      // 取被包含的区间（嵌套时即最内层）
-      if (!match || (r.start >= match.start && r.end <= match.end))
-        match = r
+  const ifndef = comment.match(RE_IFNDEF)
+  if (ifndef) {
+    return {
+      kind: 'ifndef',
+      platform: (ifndef[1] ?? ifndef[2]).trim(),
     }
   }
-  return match
+  if (RE_ELSE.test(comment)) {
+    return 'else'
+  }
+  if (RE_ENDIF.test(comment)) {
+    return 'endif'
+  }
+  return undefined
 }
 
-// 平台匹配：判断当前平台是否满足条件表达式
-// 表达式只有 ||，如 'H5 || MP-WEIXIN'
-export function matchPlatform(condition: Condition, platform: string): boolean {
-  const platforms = condition.platform.split('||').map(p => p.trim())
-  const hit = platforms.includes(platform)
-  return condition.kind === 'ifdef'
-    ? hit
-    : !hit
+type Predicate = (defines: DefineSet) => boolean
+
+const IDENT = /[\w$][\w$-]*/y
+
+// 表达式语法错误或出现未知标识符时按假处理，与 uni-app 一致：
+// 未定义平台名的条件编译不生效，#ifndef 反而生效
+const ALWAYS_FALSE: Predicate = () => false
+
+/**
+ * 把条件表达式编译成判定函数。
+ *
+ * 语法：`||`、`&&`、`!` 和括号，标识符是平台名。单标识符与旧实现
+ * 的精确比较一致。语法错误返回恒假，不抛错。
+ */
+function compileExpression(source: string): Predicate {
+  interface Token { type: 'ident' | 'op', value: string }
+
+  const tokens: Token[] = []
+  let i = 0
+  while (i < source.length) {
+    const c = source[i]!
+    if (c === ' ' || c === '\t' || c === '\n' || c === '\r') {
+      i++
+      continue
+    }
+    if (c === '&') {
+      if (source[i + 1] !== '&') {
+        return ALWAYS_FALSE
+      }
+      tokens.push({ type: 'op', value: '&&' })
+      i += 2
+      continue
+    }
+    if (c === '|') {
+      if (source[i + 1] !== '|') {
+        return ALWAYS_FALSE
+      }
+      tokens.push({ type: 'op', value: '||' })
+      i += 2
+      continue
+    }
+    if (c === '!' || c === '(' || c === ')') {
+      tokens.push({ type: 'op', value: c })
+      i++
+      continue
+    }
+    IDENT.lastIndex = i
+    const ident = IDENT.exec(source)
+    if (!ident) {
+      return ALWAYS_FALSE
+    }
+    tokens.push({ type: 'ident', value: ident[0] })
+    i = IDENT.lastIndex
+  }
+
+  let pos = 0
+  const peek = (): Token | undefined => tokens[pos]
+  const isOp = (value: string): boolean => {
+    const token = peek()
+    return token !== undefined && token.type === 'op' && token.value === value
+  }
+
+  // 语法错误时抛这个哨兵，由外层统一转成恒假
+  const INVALID = Symbol('invalid')
+
+  function parseOr(): Predicate {
+    let left = parseAnd()
+    while (isOp('||')) {
+      pos++
+      const right = parseAnd()
+      const previous = left
+      left = defines => previous(defines) || right(defines)
+    }
+    return left
+  }
+
+  function parseAnd(): Predicate {
+    let left = parseUnary()
+    while (isOp('&&')) {
+      pos++
+      const right = parseUnary()
+      const previous = left
+      left = defines => previous(defines) && right(defines)
+    }
+    return left
+  }
+
+  function parseUnary(): Predicate {
+    if (isOp('!')) {
+      pos++
+      const operand = parseUnary()
+      return defines => !operand(defines)
+    }
+    return parseAtom()
+  }
+
+  function parseAtom(): Predicate {
+    if (isOp('(')) {
+      pos++
+      const inner = parseOr()
+      if (!isOp(')')) {
+        throw INVALID
+      }
+      pos++
+      return inner
+    }
+    const token = peek()
+    if (token?.type === 'ident') {
+      pos++
+      const name = token.value
+      return defines => defines.has(name)
+    }
+    throw INVALID
+  }
+
+  try {
+    const predicate = parseOr()
+    if (pos !== tokens.length) {
+      return ALWAYS_FALSE
+    }
+    return predicate
+  }
+  catch {
+    return ALWAYS_FALSE
+  }
+}
+
+// 同一表达式在多份文档、多个节点上重复判定；编译结果按表达式字符串缓存。
+// 缓存键来自输入文件，条数受输入内容限制，不做淘汰。
+const expressionCache = new Map<string, Predicate>()
+
+// 只含一个平台名、没有运算符的表达式：旧实现按字符串精确比较
+const SIMPLE = /^[^|&!()]+$/
+
+function simpleExpression(source: string): string | undefined {
+  return SIMPLE.test(source)
+    ? source.trim()
+    : undefined
+}
+
+/**
+ * 判定条件是否成立。
+ *
+ * `defines` 是为真的标识集合，包含平台名与 `VUE3`、`UNI-APP-X` 这类宏。
+ * 多个平台用 `||`，同时成立用 `&&`，取反用 `!`，可以用括号。
+ * 全部路径都统一走这个函数，所以 `#else` 的取反和 `#ifndef` 的取反
+ * 只有一处定义。
+ */
+export function matchPlatform(condition: Condition, defines: DefineSet): boolean {
+  const simple = simpleExpression(condition.platform)
+  let value: boolean
+  if (simple !== undefined) {
+    value = defines.has(simple)
+  }
+  else {
+    let test = expressionCache.get(condition.platform)
+    if (test === undefined) {
+      test = compileExpression(condition.platform)
+      expressionCache.set(condition.platform, test)
+    }
+    value = test(defines)
+  }
+  const base = condition.kind === 'ifdef'
+    ? value
+    : !value
+  return condition.else
+    ? !base
+    : base
 }
