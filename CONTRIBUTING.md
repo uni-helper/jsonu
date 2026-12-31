@@ -5,10 +5,10 @@
 ## 前置条件
 
 - Node.js 22 / 24 / 26：CI 在这三个版本上跑，仓库没有固定版本文件（无 `.node-version`、无 `engines`）
-- pnpm 12.18.0：`package.json` 的 `packageManager` 字段已固定版本，用 corepack 或 `pnpm self-update` 对齐
+- pnpm 12.31.0：`package.json` 的 `packageManager` 字段已固定版本，用 corepack 或 `pnpm self-update` 对齐
 - Git
 
-`pnpm install` 会执行 `prepare`，用 `skills-npm` 把依赖自带的 skill 以软链接铺到 `skills/` 和各 AI 工具的目录，并写一份 `skills-npm-lock.json`。这些都是生成物，删掉后重新 install 即可恢复，不要提交。仓库没有配置 git 钩子，提交前请自己跑下面「测试与检查」里的命令。
+`pnpm install` 会执行 `prepare`，用 `skills sync -y --no-frozen-lockfile --no-gitignore` 把依赖自带的 skill 同步到 `.agents/skills/` 等 agent 目录，并生成 `skills-lock.json`（均已在 `.gitignore` 忽略）。仓库没有配置 git 钩子，提交前请自己跑下面「测试与检查」里的命令。
 
 ## 仓库结构
 
@@ -24,11 +24,11 @@ jsonu/
 │   ├── conditions.ts       # 注释指令正则、指令解析、平台匹配
 │   ├── tree.ts             # JSONC 文本 → 条件树（单趟扫描），条件树 → 值 / 文本
 │   └── types.ts            # Condition / TreeNode / Path 等类型与 COMMON 常量
-├── test/                   # 10 个测试文件，fixtures.ts 放共享的 jsonu 文本
+├── test/                   # 12 个测试文件，fixtures.ts 放共享的 jsonu 文本
 ├── dist/                   # tsdown 产物，发布到 npm，已 gitignore
 ├── banner.svg              # README 头图
 ├── logo.svg                # README 徽标
-├── pnpm-workspace.yaml     # 只有 catalog 和 allowBuilds，没有实际工作区成员
+├── pnpm-workspace.yaml     # 只有 catalog，没有实际工作区成员
 ├── tsdown.config.ts        # 构建配置：esm + dts，开启 publint 校验
 ├── tsconfig.json           # TypeScript 配置：strict，noEmit
 ├── eslint.config.js        # @antfu/eslint-config（type: 'lib'）
@@ -54,7 +54,8 @@ pnpm run dev      # tsdown 监听模式，改 src/ 自动重建
 ## 测试与检查
 
 ```bash
-pnpm run test      # 先 build 再跑 vitest
+pnpm run build     # tsdown 构建并跑 publint 校验
+pnpm run test      # 单次运行 vitest（监听模式用 pnpm run test:watch）
 pnpm run lint      # eslint（含 markdown、json、yaml）
 pnpm run lint:fix  # eslint --fix
 pnpm run typecheck # tsc --noEmit
@@ -68,7 +69,7 @@ pnpm exec vitest run test/evaluate.test.ts
 
 ### 测试说明
 
-- 测试直接 `import { parse } from '../src'`，跑的是源码。`pnpm run test` 仍然先 build 一次，为的是顺带验证入口、类型声明和 `publint` 校验。
+- 测试直接 `import { parse } from '../src'`，跑的是源码。提交前请一并运行 `pnpm run build` 验证入口、类型声明和 `publint` 校验。
 - 用例都是「给定 jsonu 文本 → 断言具体值」，没有快照。期望值按 uni-app 的行为手写；测试红了先判断是代码错还是期望值错，`-u` 在这里不解决问题。
 - 共享的输入文本放在 `test/fixtures.ts`，新场景优先在对应测试文件里写内联文本，方便看清条件块的位置。
 
@@ -77,7 +78,7 @@ pnpm exec vitest run test/evaluate.test.ts
 从文本到结果的主流程：
 
 1. `parse` 调 `parseText`：一次字符扫描同时完成 JSONC 语法校验、建条件树、配对 `#ifdef` / `#else` / `#endif`。
-2. 条件只挂在具体的 member 或 element 上，按成员/元素的起始位置取最内层打开的指令。
+2. 条件只挂在具体的 member 或 element 上，按成员/元素的起始位置合成相对于父容器新增的全部打开指令。
 3. `matchPlatform` 判定表达式：`||`、`&&`、`!`、括号，单标识符走精确比较。
 4. `evaluateTree` / `stringifyTree` 从条件树生成普通对象或带注释的文本。
 
@@ -91,6 +92,7 @@ pnpm exec vitest run test/evaluate.test.ts
 4. 提交前跑：
 
    ```bash
+   pnpm run build
    pnpm run lint
    pnpm run typecheck
    pnpm run test

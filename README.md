@@ -274,14 +274,14 @@ console.log(doc.stringify())
 //     {
 //       "path": "pages/index",
 //       "style": {
-//         "navigationBarTitleText": "默认",
+//         "navigationBarTitleText": "默认"
 //         // #ifdef MP-WEIXIN
-//         "navigationBarTitleText": "微信首页"
+//         , "navigationBarTitleText": "微信首页"
 //         // #endif
 //       }
-//     },
+//     }
 //     // #ifdef MP-WEIXIN
-//     {
+//     , {
 //       "path": "pages/wx",
 //       "style": {
 //         "navigationBarTitleText": "微信"
@@ -328,20 +328,19 @@ doc.evaluate('MP-WEIXIN')
 | `TreeNode` | `{ type: 'value', value }` \| `{ type: 'object', members }` \| `{ type: 'array', elements }` |
 | `MemberNode` | `{ key: string, value: TreeNode, condition?: Condition }` |
 | `ElementNode` | `{ value: TreeNode, condition?: Condition }` |
-| `ConditionalRange` | `{ start: number, end: number, condition: Condition }` |
 
 ## 注意事项
 
-- **逗号策略**：只剔除条件节点，不修正逗号。输入要保证编译前后都是合法 JSON。
-- **同 key 覆盖**：`evaluate` 在同一容器里遇到重复 key 时，后出现的值生效（与 `JSON.parse` 一致）。
+- **逗号策略**：位于最后一个无条件节点之前的条件节点使用尾随逗号；位于最后一个无条件节点之后的条件节点使用前置逗号（置于条件块内部），避免按平台剥离尾部条件块后留下尾逗号。若同一容器内全部节点都是相互独立的条件块，静态逗号无法覆盖所有真值组合。
+- **同 key 覆盖**：`evaluate` 在同一容器里遇到重复 key 时，后出现的值生效（与 `JSON.parse` 一致）；`__proto__` 作为自有属性保留，不改动原型。
 - **`stringify` 非无损**：统一输出 `//` 风格注释，即使输入用的是 `/* */`。非条件注释、原始缩进都会丢失。
-- **嵌套条件会拍平**：`stringify` 把嵌套的 `#ifdef` 输出成同级块；`evaluate` 只看节点最内层的条件，外层条件不参与判断。
-- **只产出 `#ifdef`**：`set` / `merge` 不会生成 `#ifndef` 块，需要时手工编辑源文件。
+- **嵌套条件按 `&&` 合并**：同一容器内嵌套的 `#ifdef` / `#ifndef` / `#else` 会将外层与内层条件合并为一个复合表达式，`evaluate` 与 `stringify` 往返语义一致；跨容器嵌套各自保留在对应层级。
+- **只产出 `#ifdef`**：`set` / `merge` 不会生成 `#ifndef` 块，需要时手工编辑源文件；`set` 只覆盖同平台的正向条件块，不误删 `#ifndef` 或 `#else` 分支。
 - **`#else` 只输出反向指令**：`stringify` 不写 `#else`。两个分支各自输出一对指令，`#ifdef X` 与 `#ifndef X` 互斥，求值结果相同。
 - **表达式语法错误按假处理**：`parse` 不报错。检查表达式写法时，看 `evaluate` 的结果。
-- **`stringify` 缩进**：`indent` 小于等于 `0` 时按 `0` 处理，不抛错。
-- **平台名大小写敏感**：`set('mp-weixin', ...)` 会生成 `#ifdef mp-weixin`，而 `evaluate('MP-WEIXIN')` 匹配不到。
-- **类型不匹配就抛错**：容器类型与 `data` 不符（如往对象容器写数组）、数组索引越界、路径指向标量，都会抛错而不是静默跳过。`delete` 是例外，路径不存在时什么都不做。
+- **`stringify` 缩进**：`indent` 小于等于 `0` 或非有限值时按 `0` 处理，不抛错。
+- **平台名大小写敏感**：`set('mp-weixin', ...)` 会生成 `#ifdef mp-weixin`，而 `evaluate('MP-WEIXIN')` 匹配不到。`set` / `merge` 拒绝空字符串、首尾含空白或含换行的平台标识。
+- **类型不匹配就抛错且不破坏文档**：容器类型与 `data` 不符（如往对象容器写数组）、数组索引越界、路径指向标量、非有限数字（`NaN` / `Infinity`）或循环引用，都会在修改文档前抛错，不清空已有数据也不残留空容器。`delete` 是例外，路径不存在时什么都不做。
 
 ## 参与贡献
 
