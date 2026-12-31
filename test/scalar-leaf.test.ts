@@ -129,4 +129,13 @@ describe('标量叶子写入', () => {
     const doc = parse(`{ "pages": [] }`)
     expect(() => doc.set('MP-WEIXIN', '值', ['pages', 0])).toThrow(/必须是 string key/)
   })
+
+  it('拒绝 NaN 与 Infinity 且不修改文档', () => {
+    const doc = parse(`{ "ok": 1 }`)
+    const before = doc.stringify()
+    expect(() => doc.set('H5', Number.NaN, ['a'])).toThrow(/不支持非有限数字/)
+    expect(() => doc.merge('H5', Number.POSITIVE_INFINITY, ['b'])).toThrow(/不支持非有限数字/)
+    expect(() => doc.set('H5', { c: Number.NEGATIVE_INFINITY })).toThrow(/不支持非有限数字/)
+    expect(doc.stringify()).toBe(before)
+  })
 })
