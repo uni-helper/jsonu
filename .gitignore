@@ -8,5 +8,9 @@ dist
 lib-cov
 logs
 node_modules
-skills/npm-*
+skills/
+skills-lock.json
+skills-npm-lock.json
+.agents/skills/
+.claude/skills/
 temp

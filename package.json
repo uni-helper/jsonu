@@ -2,7 +2,7 @@
   "name": "@uni-helper/jsonu",
   "type": "module",
   "version": "0.1.1",
-  "packageManager": "pnpm@12.18.0",
+  "packageManager": "pnpm@12.31.0",
   "description": "uniapp 条件编译的 json 解析工具",
   "author": "FliPPeDround <flippedround@qq.com>",
   "license": "MIT",
@@ -35,9 +35,10 @@
     "lint:fix": "eslint --fix",
     "prepublishOnly": "pnpm run build",
     "release": "bumpp",
-    "test": "pnpm run build && vitest",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "typecheck": "tsc",
-    "prepare": "skills-npm"
+    "prepare": "skills sync -y --no-frozen-lockfile --no-gitignore"
   },
   "devDependencies": {
     "@antfu/eslint-config": "catalog:cli",
@@ -45,7 +46,7 @@
     "bumpp": "catalog:cli",
     "eslint": "catalog:cli",
     "publint": "catalog:cli",
-    "skills-npm": "catalog:cli",
+    "skills": "catalog:cli",
     "tsdown": "catalog:cli",
     "tsdown-stale-guard": "catalog:testing",
     "typescript": "catalog:cli",
