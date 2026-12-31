@@ -24,6 +24,21 @@ interface OpenDirective {
   elseSeen: boolean
 }
 
+type ParseFrame =
+  | {
+    type: 'object'
+    node: Extract<TreeNode, { type: 'object' }>
+    inheritedDepth: number
+    key: string
+    condition: Condition | undefined
+  }
+  | {
+    type: 'array'
+    node: Extract<TreeNode, { type: 'array' }>
+    inheritedDepth: number
+    condition: Condition | undefined
+  }
+
 const BARE_IDENT = /^[\w$][\w$-]*$/
 
 function toConditionExpr(cond: Condition): string {
@@ -296,16 +311,8 @@ export function parseText(text: string): TreeNode {
     return Number(text.slice(start, i))
   }
 
-  function readValue(inheritedDepth: number): TreeNode {
-    skip()
-    if (i >= n) {
-      return fail('Unexpected end of input found.', n)
-    }
+  function readScalar(): TreeNode {
     switch (text.charCodeAt(i)) {
-      case C_LBRACE:
-        return readObject(inheritedDepth)
-      case C_LBRACKET:
-        return readArray(inheritedDepth)
       case C_QUOTE:
         return {
           type: 'value',
@@ -342,85 +349,142 @@ export function parseText(text: string): TreeNode {
     return fail('Unexpected token found.', i)
   }
 
-  function readObject(inheritedDepth: number): TreeNode {
-    i++
-    const members: MemberNode[] = []
+  // 使用显式堆栈替代递归解析容器，避免深层嵌套在不同 Node/平台下受 V8 调用栈上限影响
+  const frames: ParseFrame[] = []
+  let inheritedDepth = 0
+  let root: TreeNode | undefined
+
+  while (root === undefined) {
     skip()
-    if (text.charCodeAt(i) === C_RBRACE) {
-      i++
-      return { type: 'object', members }
+    if (i >= n) {
+      fail('Unexpected end of input found.', n)
     }
-    for (;;) {
-      skip()
-      if (text.charCodeAt(i) !== C_QUOTE) {
-        fail('Unexpected token found.', i)
-      }
-      // 条件在读值前按成员起始位置快照，防止值内部遇到 #else 翻转当前成员条件
-      const depth = stack.length
-      const condition = combineConditions(stack, inheritedDepth)
-      const key = readString()
-      skip()
-      if (text.charCodeAt(i) !== C_COLON) {
-        fail('Unexpected token found.', i)
-      }
+    const ch = text.charCodeAt(i)
+    let value: TreeNode
+    if (ch === C_LBRACE) {
       i++
-      const member: MemberNode = {
-        key,
-        value: readValue(depth),
-      }
-      if (condition) {
-        member.condition = condition
-      }
-      members.push(member)
       skip()
-      const c = text.charCodeAt(i)
-      if (c === C_COMMA) {
+      if (text.charCodeAt(i) === C_RBRACE) {
         i++
+        value = { type: 'object', members: [] }
+      }
+      else {
+        if (text.charCodeAt(i) !== C_QUOTE) {
+          fail('Unexpected token found.', i)
+        }
+        // 条件在读值前按成员起始位置快照，防止值内部遇到 #else 翻转当前成员条件
+        const depth = stack.length
+        const condition = combineConditions(stack, inheritedDepth)
+        const key = readString()
+        skip()
+        if (text.charCodeAt(i) !== C_COLON) {
+          fail('Unexpected token found.', i)
+        }
+        i++
+        frames.push({
+          type: 'object',
+          node: { type: 'object', members: [] },
+          inheritedDepth,
+          key,
+          condition,
+        })
+        inheritedDepth = depth
         continue
       }
-      if (c === C_RBRACE) {
-        i++
-        return { type: 'object', members }
-      }
-      fail('Unexpected token found.', i)
     }
-  }
-
-  function readArray(inheritedDepth: number): TreeNode {
-    i++
-    const elements: ElementNode[] = []
-    skip()
-    if (text.charCodeAt(i) === C_RBRACKET) {
+    else if (ch === C_LBRACKET) {
       i++
-      return { type: 'array', elements }
-    }
-    for (;;) {
       skip()
-      // 条件在读值前按元素起始位置快照，防止值内部遇到 #else 翻转当前元素条件
-      const depth = stack.length
-      const condition = combineConditions(stack, inheritedDepth)
-      const element: ElementNode = {
-        value: readValue(depth),
-      }
-      if (condition) {
-        element.condition = condition
-      }
-      elements.push(element)
-      skip()
-      const c = text.charCodeAt(i)
-      if (c === C_COMMA) {
+      if (text.charCodeAt(i) === C_RBRACKET) {
         i++
+        value = { type: 'array', elements: [] }
+      }
+      else {
+        // 条件在读值前按元素起始位置快照，防止值内部遇到 #else 翻转当前元素条件
+        const depth = stack.length
+        const condition = combineConditions(stack, inheritedDepth)
+        frames.push({
+          type: 'array',
+          node: { type: 'array', elements: [] },
+          inheritedDepth,
+          condition,
+        })
+        inheritedDepth = depth
         continue
       }
-      if (c === C_RBRACKET) {
-        i++
-        return { type: 'array', elements }
+    }
+    else {
+      value = readScalar()
+    }
+
+    for (;;) {
+      if (frames.length === 0) {
+        root = value
+        break
       }
-      fail('Unexpected token found.', i)
+      const frame = frames[frames.length - 1]!
+      if (frame.type === 'object') {
+        const member: MemberNode = {
+          key: frame.key,
+          value,
+        }
+        if (frame.condition) {
+          member.condition = frame.condition
+        }
+        frame.node.members.push(member)
+        skip()
+        const c = text.charCodeAt(i)
+        if (c === C_COMMA) {
+          i++
+          skip()
+          if (text.charCodeAt(i) !== C_QUOTE) {
+            fail('Unexpected token found.', i)
+          }
+          const depth = stack.length
+          frame.condition = combineConditions(stack, frame.inheritedDepth)
+          frame.key = readString()
+          skip()
+          if (text.charCodeAt(i) !== C_COLON) {
+            fail('Unexpected token found.', i)
+          }
+          i++
+          inheritedDepth = depth
+          break
+        }
+        if (c === C_RBRACE) {
+          i++
+          frames.pop()
+          value = frame.node
+          continue
+        }
+        fail('Unexpected token found.', i)
+      }
+      else {
+        const element: ElementNode = { value }
+        if (frame.condition) {
+          element.condition = frame.condition
+        }
+        frame.node.elements.push(element)
+        skip()
+        const c = text.charCodeAt(i)
+        if (c === C_COMMA) {
+          i++
+          skip()
+          const depth = stack.length
+          frame.condition = combineConditions(stack, frame.inheritedDepth)
+          inheritedDepth = depth
+          break
+        }
+        if (c === C_RBRACKET) {
+          i++
+          frames.pop()
+          value = frame.node
+          continue
+        }
+        fail('Unexpected token found.', i)
+      }
     }
   }
-
-  const root = readValue(0)
   skip()
   if (i < n) {
     fail('Unexpected token found.', i)
@@ -428,7 +492,7 @@ export function parseText(text: string): TreeNode {
   if (stack.length > 0) {
     throw new Error(`未闭合的 #${stack[stack.length - 1].condition.kind}`)
   }
-  return root
+  return root!
 }
 
 // 条件树 → 普通 JS 值（按平台裁剪）
