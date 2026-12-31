@@ -1,5 +1,5 @@
 import type { Condition, DefineSet, ElementNode, MemberNode, TreeNode } from './types'
-import { matchPlatform, parseDirective } from './conditions'
+import { matchPlatform, parseDirective, toDefines } from './conditions'
 
 // 单趟解析：JSONC 文本 → 条件树，同时收集 #ifdef/#ifndef/#endif 指令。
 // 旧实现先让 momoa 全量分词（ranges + tokens，60KB 文件约 9.3 万个 token），
@@ -17,7 +17,6 @@ const C_COLON = 58
 const C_COMMA = 44
 
 interface OpenDirective {
-  start: number
   // 块自身的条件（#else 之前的形式），用于未闭合报错
   condition: Condition
   // 当前分支的条件：进入 #else 后变成取反
@@ -25,12 +24,49 @@ interface OpenDirective {
   elseSeen: boolean
 }
 
+const BARE_IDENT = /^[\w$][\w$-]*$/
+
+function toConditionExpr(cond: Condition): string {
+  const negated = (cond.kind === 'ifndef') !== Boolean(cond.else)
+  const expr = cond.platform
+  if (BARE_IDENT.test(expr)) {
+    return negated
+      ? `!${expr}`
+      : expr
+  }
+  return negated
+    ? `!(${expr})`
+    : `(${expr})`
+}
+
+// 合成从父容器继承深度之上的全部打开条件，避免同容器嵌套 #ifdef 丢失外层条件
+function combineConditions(stack: readonly OpenDirective[], from: number): Condition | undefined {
+  const count = stack.length - from
+  if (count <= 0) {
+    return undefined
+  }
+  if (count === 1) {
+    return stack[from]!.current
+  }
+  const parts: string[] = []
+  for (let idx = from; idx < stack.length; idx++) {
+    parts.push(toConditionExpr(stack[idx]!.current))
+  }
+  return {
+    kind: 'ifdef',
+    platform: parts.join(' && '),
+  }
+}
+
 /** 解析失败时抛出的错误，带行列号，与旧实现（momoa）的错误信息格式一致 */
 function position(text: string, offset: number): string {
   let line = 1
   let column = 1
+  const start = text.charCodeAt(0) === 0xFEFF
+    ? 1
+    : 0
   const end = Math.min(offset, text.length)
-  for (let i = 0; i < end; i++) {
+  for (let i = start; i < end; i++) {
     if (text.charCodeAt(i) === 10) {
       line++
       column = 1
@@ -45,13 +81,14 @@ function position(text: string, offset: number): string {
 /**
  * 解析 jsonu 文本。
  *
- * 语法与旧实现一致：JSONC 注释、不允许尾逗号、字符串按 JSON 转义规则。
- * 条件按成员/元素自身的起始位置所属的最内层指令块标记（与旧实现一致），
- * 嵌套块的外层条件由此自然丢失，这是既有语义。
+ * 语法：JSONC 注释、允许 UTF-8 BOM、不允许尾逗号与字符串内未转义控制字符。
+ * 条件按成员/元素起始位置处相对于父容器新增的全部打开指令按 && 合成。
  */
 export function parseText(text: string): TreeNode {
   const n = text.length
-  let i = 0
+  let i = text.charCodeAt(0) === 0xFEFF
+    ? 1
+    : 0
 
   // 打开的指令块（栈顶最内层）；成员/元素条件取栈顶
   const stack: OpenDirective[] = []
@@ -82,7 +119,7 @@ export function parseText(text: string): TreeNode {
           }
           i++
         }
-        applyDirective(text.slice(start, i), start)
+        applyDirective(text.slice(start, i))
         continue
       }
       if (next === C_STAR) {
@@ -92,14 +129,14 @@ export function parseText(text: string): TreeNode {
           fail('Unexpected end of input found.', n)
         }
         i = end + 2
-        applyDirective(text.slice(start, i), start)
+        applyDirective(text.slice(start, i))
         continue
       }
       fail('Unexpected character \'/\' found.', i)
     }
   }
 
-  function applyDirective(comment: string, start: number): void {
+  function applyDirective(comment: string): void {
     const directive = parseDirective(comment)
     if (!directive) {
       return
@@ -125,7 +162,6 @@ export function parseText(text: string): TreeNode {
       return
     }
     stack.push({
-      start,
       condition: directive,
       current: directive,
       elseSeen: false,
@@ -144,6 +180,9 @@ export function parseText(text: string): TreeNode {
       if (c === C_BACKSLASH) {
         return readEscapedString(start)
       }
+      if (c < 0x20) {
+        fail('Unexpected control character in string.', i)
+      }
       i++
     }
     return fail('Unexpected end of input found.', n)
@@ -160,6 +199,9 @@ export function parseText(text: string): TreeNode {
         return out + text.slice(chunk, i - 1)
       }
       if (c !== C_BACKSLASH) {
+        if (c < 0x20) {
+          fail('Unexpected control character in string.', i)
+        }
         i++
         continue
       }
@@ -254,16 +296,16 @@ export function parseText(text: string): TreeNode {
     return Number(text.slice(start, i))
   }
 
-  function readValue(inherited: OpenDirective | undefined): TreeNode {
+  function readValue(inheritedDepth: number): TreeNode {
     skip()
     if (i >= n) {
       return fail('Unexpected end of input found.', n)
     }
     switch (text.charCodeAt(i)) {
       case C_LBRACE:
-        return readObject(inherited)
+        return readObject(inheritedDepth)
       case C_LBRACKET:
-        return readArray(inherited)
+        return readArray(inheritedDepth)
       case C_QUOTE:
         return {
           type: 'value',
@@ -300,7 +342,7 @@ export function parseText(text: string): TreeNode {
     return fail('Unexpected token found.', i)
   }
 
-  function readObject(inherited: OpenDirective | undefined): TreeNode {
+  function readObject(inheritedDepth: number): TreeNode {
     i++
     const members: MemberNode[] = []
     skip()
@@ -313,10 +355,9 @@ export function parseText(text: string): TreeNode {
       if (text.charCodeAt(i) !== C_QUOTE) {
         fail('Unexpected token found.', i)
       }
-      // 条件按成员起始 offset 判定：冒号与值之间的指令不影响这个成员
-      const open = stack.length > 0
-        ? stack[stack.length - 1]
-        : undefined
+      // 条件在读值前按成员起始位置快照，防止值内部遇到 #else 翻转当前成员条件
+      const depth = stack.length
+      const condition = combineConditions(stack, inheritedDepth)
       const key = readString()
       skip()
       if (text.charCodeAt(i) !== C_COLON) {
@@ -325,10 +366,10 @@ export function parseText(text: string): TreeNode {
       i++
       const member: MemberNode = {
         key,
-        value: readValue(open),
+        value: readValue(depth),
       }
-      if (open && open !== inherited) {
-        member.condition = open.current
+      if (condition) {
+        member.condition = condition
       }
       members.push(member)
       skip()
@@ -345,7 +386,7 @@ export function parseText(text: string): TreeNode {
     }
   }
 
-  function readArray(inherited: OpenDirective | undefined): TreeNode {
+  function readArray(inheritedDepth: number): TreeNode {
     i++
     const elements: ElementNode[] = []
     skip()
@@ -355,14 +396,14 @@ export function parseText(text: string): TreeNode {
     }
     for (;;) {
       skip()
-      const open = stack.length > 0
-        ? stack[stack.length - 1]
-        : undefined
+      // 条件在读值前按元素起始位置快照，防止值内部遇到 #else 翻转当前元素条件
+      const depth = stack.length
+      const condition = combineConditions(stack, inheritedDepth)
       const element: ElementNode = {
-        value: readValue(open),
+        value: readValue(depth),
       }
-      if (open && open !== inherited) {
-        element.condition = open.current
+      if (condition) {
+        element.condition = condition
       }
       elements.push(element)
       skip()
@@ -379,7 +420,7 @@ export function parseText(text: string): TreeNode {
     }
   }
 
-  const root = readValue(undefined)
+  const root = readValue(0)
   skip()
   if (i < n) {
     fail('Unexpected token found.', i)
@@ -394,9 +435,7 @@ export function parseText(text: string): TreeNode {
 // defines 可以包含 VUE3 这类宏；平台名本身也算为真
 export function evaluateTree(node: TreeNode, platform: string | DefineSet, defines?: readonly string[]): unknown {
   const context: DefineSet = typeof platform === 'string'
-    ? new Set(defines === undefined
-        ? [platform]
-        : [platform, ...defines])
+    ? toDefines(platform, defines)
     : platform
   return evaluateNode(node, context)
 }
@@ -411,8 +450,19 @@ function evaluateNode(node: TreeNode, defines: DefineSet): unknown {
         if (m.condition && !matchPlatform(m.condition, defines)) {
           continue
         }
-        // 同 key 时后出现的覆盖前面的（与 JSON.parse 一致）
-        result[m.key] = evaluateNode(m.value, defines)
+        const value = evaluateNode(m.value, defines)
+        // 同 key 时后出现的覆盖前面的（与 JSON.parse 一致）；__proto__ 必须定义为自有属性，避免触发原型 setter
+        if (m.key === '__proto__') {
+          Object.defineProperty(result, '__proto__', {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          })
+        }
+        else {
+          result[m.key] = value
+        }
       }
       return result
     }
@@ -431,13 +481,22 @@ function evaluateNode(node: TreeNode, defines: DefineSet): unknown {
 
 // 条件树 → jsonu 字符串
 export function stringifyTree(node: TreeNode, indent = 2): string {
-  // 负数让 ' '.repeat 抛 RangeError；缩进没有负数语义，按 0 输出单行缩进
-  if (!(indent > 0)) {
+  // 负数与非有限值会让 ' '.repeat 抛 RangeError；缩进没有这类语义，按 0 输出
+  if (!Number.isFinite(indent) || !(indent > 0)) {
     indent = 0
   }
   const parts: string[] = []
   emitNode(node, '', indent, parts)
   return parts.join('')
+}
+
+function findLastUnconditional(items: readonly { condition?: Condition }[]): number {
+  for (let k = items.length - 1; k >= 0; k--) {
+    if (!items[k]!.condition) {
+      return k
+    }
+  }
+  return -1
 }
 
 function emitNode(node: TreeNode, pad: string, indent: number, out: string[]): void {
@@ -452,19 +511,25 @@ function emitNode(node: TreeNode, pad: string, indent: number, out: string[]): v
         return
       }
       const inner = pad + ' '.repeat(indent)
+      // 最后一个无条件节点之后的条件节点使用前置逗号放在指令块内，保证裁剪任意尾部条件块后不残留尾逗号
+      const lastUnconditional = findLastUnconditional(members)
       out.push('{\n')
       for (let k = 0; k < members.length; k++) {
         const m = members[k]!
-        const comma = k < members.length - 1
-          ? ','
-          : ''
+        const leadingComma = lastUnconditional >= 0 && k > lastUnconditional
+        const trailingComma = lastUnconditional >= 0
+          ? k < lastUnconditional
+          : k < members.length - 1
         out.push(inner)
         if (m.condition) {
           out.push(directiveLine(m.condition), '\n', inner)
         }
+        if (leadingComma) {
+          out.push(', ')
+        }
         out.push(JSON.stringify(m.key), ': ')
         emitNode(m.value, inner, indent, out)
-        out.push(comma, '\n')
+        out.push(trailingComma ? ',\n' : '\n')
         if (m.condition) {
           out.push(inner, '// #endif\n')
         }
@@ -479,18 +544,24 @@ function emitNode(node: TreeNode, pad: string, indent: number, out: string[]): v
         return
       }
       const inner = pad + ' '.repeat(indent)
+      // 最后一个无条件元素之后的条件元素使用前置逗号放在指令块内，保证裁剪任意尾部条件块后不残留尾逗号
+      const lastUnconditional = findLastUnconditional(elements)
       out.push('[\n')
       for (let k = 0; k < elements.length; k++) {
         const el = elements[k]!
-        const comma = k < elements.length - 1
-          ? ','
-          : ''
+        const leadingComma = lastUnconditional >= 0 && k > lastUnconditional
+        const trailingComma = lastUnconditional >= 0
+          ? k < lastUnconditional
+          : k < elements.length - 1
         out.push(inner)
         if (el.condition) {
           out.push(directiveLine(el.condition), '\n', inner)
         }
+        if (leadingComma) {
+          out.push(', ')
+        }
         emitNode(el.value, inner, indent, out)
-        out.push(comma, '\n')
+        out.push(trailingComma ? ',\n' : '\n')
         if (el.condition) {
           out.push(inner, '// #endif\n')
         }

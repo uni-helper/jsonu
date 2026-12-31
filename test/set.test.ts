@@ -99,9 +99,9 @@ describe('set', () => {
         "navigationBarTitleText": "关于"
       }
     }
-  ],
+  ]
   // #ifdef MP-WEIXIN
-  "globalStyle": {
+  , "globalStyle": {
     "navigationBarTitleText": "微信"
   }
   // #endif

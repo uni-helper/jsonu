@@ -38,4 +38,13 @@ describe('evaluate', () => {
       ],
     })
   })
+
+  it('__proto__ 键按自有属性定义，不污染原型（与 JSON.parse 一致）', () => {
+    const doc = parse('{"__proto__": {"polluted": 1}, "safe": true}')
+    const obj = doc.evaluate<Record<string, unknown>>('H5')
+    expect(Object.hasOwn(obj, '__proto__')).toBe(true)
+    expect(Object.getPrototypeOf(obj)).toBe(Object.prototype)
+    expect(obj.polluted).toBeUndefined()
+    expect(Object.getOwnPropertyDescriptor(obj, '__proto__')?.value).toEqual({ polluted: 1 })
+  })
 })

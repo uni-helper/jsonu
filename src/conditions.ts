@@ -1,13 +1,11 @@
 import type { Condition, DefineSet } from './types'
 
 // 指令正则（同时支持 // 和 /* */ 注释）
-// 行注释：// #ifdef PLATFORM
-// 块注释：/* #ifdef PLATFORM */
-// 写法固定：#ifdef 前只有一个空格（"// #ifdef X" 或 "/* #ifdef X */"），#endif 后面不能跟内容
-const RE_IFDEF = /^\/\/ #ifdef (\S.*)$|^\/\* #ifdef (\S.*?) \*\/$/
-const RE_IFNDEF = /^\/\/ #ifndef (\S.*)$|^\/\* #ifndef (\S.*?) \*\/$/
-const RE_ELSE = /^\/\/ #else$|^\/\* #else \*\/$/
-const RE_ENDIF = /^\/\/ #endif$|^\/\* #endif \*\/$/
+// 与 uni-app 预处理器一致：注释符与指令间允许任意空格/Tab，#ifdef/#ifndef 与表达式间至少一个空格/Tab，末尾允许尾随空白
+const RE_IFDEF = /^\/\/[ \t]*#ifdef[ \t]+(\S.*)$|^\/\*[ \t]*#ifdef[ \t]+(\S.*?)\*\/$/
+const RE_IFNDEF = /^\/\/[ \t]*#ifndef[ \t]+(\S.*)$|^\/\*[ \t]*#ifndef[ \t]+(\S.*?)\*\/$/
+const RE_ELSE = /^\/\/[ \t]*#else[ \t]*$|^\/\*[ \t]*#else[ \t]*\*\/$/
+const RE_ENDIF = /^\/\/[ \t]*#endif[ \t]*$|^\/\*[ \t]*#endif[ \t]*\*\/$/
 
 /**
  * 解析一条注释的指令。
@@ -178,6 +176,21 @@ function simpleExpression(source: string): string | undefined {
   return SIMPLE.test(source)
     ? source.trim()
     : undefined
+}
+
+// 单平台上下文复用同一个 Set，避免 evaluate / semantic delete 重复分配
+const defineCache = new Map<string, DefineSet>()
+
+export function toDefines(platform: string, extra?: readonly string[]): DefineSet {
+  if (extra === undefined || extra.length === 0) {
+    let set = defineCache.get(platform)
+    if (set === undefined) {
+      set = new Set([platform])
+      defineCache.set(platform, set)
+    }
+    return set
+  }
+  return new Set([platform, ...extra])
 }
 
 /**
